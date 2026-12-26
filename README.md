@@ -21,6 +21,33 @@ cargo build
 The public C header is available at
 [`include/ws2tcp_local_ffi.h`](include/ws2tcp_local_ffi.h).
 
+## TUN configuration
+
+On Windows and Linux, `ws2tcp_start` accepts an optional `tun` object in
+the JSON configuration. Omitting it keeps the existing proxy-only behavior.
+An empty object enables dual-stack capture with the default addresses.
+
+```json
+{
+  "gateway": "wss://example.com/tunnel",
+  "proxy_mode": "auto",
+  "tun": {
+    "address": "198.18.0.1",
+    "address6": "fd53:7773:3274::1",
+    "dns_upstream": "192.0.2.53:53",
+    "fake_ip": true,
+    "no_http": false
+  }
+}
+```
+
+Replace the example gateway and DNS resolver. DNS interception is off when
+`dns_upstream` is omitted. Fake-IP requires a resolver. The HTTP listener
+remains enabled unless `no_http` is true. The host needs Administrator
+privileges and a matching `wintun.dll` beside its executable on Windows,
+or access to `/dev/net/tun` and CAP_NET_ADMIN on Linux. Call `ws2tcp_stop`
+before changing the adapter settings or unloading the library.
+
 ## Startup check
 
 `ws2tcp_start` returns as soon as the proxy task is spawned. The task first checks

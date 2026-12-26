@@ -100,7 +100,34 @@ struct State {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TunOptions {
+    address: Option<std::net::Ipv4Addr>,
+    address6: Option<std::net::Ipv6Addr>,
+    dns_upstream: Option<std::net::SocketAddr>,
+    #[serde(default)]
+    fake_ip: bool,
+    #[serde(default)]
+    no_http: bool,
+}
+
+#[cfg(any(target_os = "linux", windows))]
+impl From<TunOptions> for ws2tcp_local_core::TunConfig {
+    fn from(options: TunOptions) -> Self {
+        let defaults = Self::default();
+        Self {
+            address: options.address.unwrap_or(defaults.address),
+            address6: options.address6.unwrap_or(defaults.address6),
+            upstream: options.dns_upstream,
+            fake_ip: options.fake_ip,
+            enable_http: !options.no_http,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
 struct FfiSettings {
+    tun: Option<TunOptions>,
     listen: Option<std::net::SocketAddr>,
     socks_listen: Option<std::net::SocketAddr>,
     gateway: String,
@@ -351,7 +378,7 @@ const WS2TCP_ERROR_RUNTIME: i32 = 4;
 
 fn start_handle(handle: &mut Ws2TcpHandle, config_json: *const c_char) -> Result<()> {
     let json = required_c_str(config_json).context("config_json is required")?;
-    let settings = parse_settings(&json)?;
+    let (settings, tun) = parse_config(&json)?;
     emit_log(&format!(
         "starting proxy listen={} gateway={} proxy_mode={:?}",
         settings.listen, settings.gateway, settings.proxy_mode
@@ -368,14 +395,23 @@ fn start_handle(handle: &mut Ws2TcpHandle, config_json: *const c_char) -> Result
     let (mode_updates_tx, mode_updates_rx) = tokio::sync::mpsc::unbounded_channel();
     let (http3_updates_tx, http3_updates_rx) = tokio::sync::mpsc::unbounded_channel();
     let task = handle.runtime.spawn(async move {
-        let result = run_proxy_with_updates(
-            settings,
-            async {
-                let _ = shutdown_rx.await;
-            },
-            mode_updates_rx,
-            http3_updates_rx,
-        )
+        let shutdown = async {
+            let _ = shutdown_rx.await;
+        };
+        let result = async {
+            #[cfg(any(target_os = "linux", windows))]
+            if let Some(options) = tun {
+                return ws2tcp_local_core::run_proxy_with_tun(
+                    settings,
+                    options.into(),
+                    shutdown,
+                    mode_updates_rx,
+                    http3_updates_rx,
+                )
+                .await;
+            }
+            run_proxy_with_updates(settings, shutdown, mode_updates_rx, http3_updates_rx).await
+        }
         .await
         .map_err(TaskError::from);
         match &result {
@@ -448,9 +484,22 @@ fn is_running(handle: &Ws2TcpHandle) -> bool {
     state.task.is_some()
 }
 
+#[cfg(test)]
 fn parse_settings(json: &str) -> Result<Settings> {
+    parse_config(json).map(|(settings, _)| settings)
+}
+
+fn parse_config(json: &str) -> Result<(Settings, Option<TunOptions>)> {
     let settings: FfiSettings =
         serde_json::from_str(json).context("failed to parse config_json")?;
+    if let Some(tun) = &settings.tun {
+        if !cfg!(any(target_os = "linux", windows)) {
+            bail!("TUN is only supported on Linux and Windows");
+        }
+        if tun.fake_ip && tun.dns_upstream.is_none() {
+            bail!("tun.fake_ip requires tun.dns_upstream");
+        }
+    }
     let buffer_size = settings.buffer_size.unwrap_or(DEFAULT_BUFFER_SIZE);
     if buffer_size == 0 {
         bail!("buffer_size must be greater than 0");
@@ -493,7 +542,7 @@ fn parse_settings(json: &str) -> Result<Settings> {
         result.add_header(&name, &value)?;
     }
 
-    Ok(result)
+    Ok((result, settings.tun))
 }
 
 fn parse_proxy_mode(value: &str) -> Result<ProxyMode> {
@@ -658,6 +707,25 @@ mod tests {
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .push(message);
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn tun_is_opt_in_and_validates_dns() {
+        assert!(
+            parse_config(r#"{"gateway":"ws://localhost"}"#)
+                .unwrap()
+                .1
+                .is_none()
+        );
+        assert!(parse_config(r#"{"gateway":"ws://localhost","tun":{"fake_ip":true}}"#).is_err());
+        assert!(
+            parse_config(r#"{"gateway":"ws://localhost","tun":{"dns_upstream":"bad"}}"#).is_err()
+        );
+        let (_, options) = parse_config(r#"{"gateway":"ws://localhost","tun":{"fake_ip":true,"dns_upstream":"127.0.0.1:5300","no_http":true}}"#).unwrap();
+        let config: ws2tcp_local_core::TunConfig = options.unwrap().into();
+        assert!(config.fake_ip && !config.enable_http);
+        assert_eq!(config.upstream.unwrap().port(), 5300);
     }
 
     #[test]
