@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.1 - 2026-12-26
+
+### Fixed
+
+- SOCKS5 UDP forwarding now works for LAN clients. The relay uses the interface reached by the TCP connection and accepts datagrams only from the associated client.
+
 ## 0.8.0 - 2026-10-12
 
 ### Added
