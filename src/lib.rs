@@ -102,6 +102,9 @@ struct State {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TunOptions {
+    #[cfg(windows)]
+    #[serde(default)]
+    service: bool,
     address: Option<std::net::Ipv4Addr>,
     address6: Option<std::net::Ipv6Addr>,
     dns_upstream: Option<std::net::SocketAddr>,
@@ -116,6 +119,8 @@ impl From<TunOptions> for ws2tcp_local_core::TunConfig {
     fn from(options: TunOptions) -> Self {
         let defaults = Self::default();
         Self {
+            #[cfg(windows)]
+            use_service: options.service,
             address: options.address.unwrap_or(defaults.address),
             address6: options.address6.unwrap_or(defaults.address6),
             upstream: options.dns_upstream,

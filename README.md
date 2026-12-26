@@ -43,9 +43,11 @@ An empty object enables dual-stack capture with the default addresses.
 
 Replace the example gateway and DNS resolver. DNS interception is off when
 `dns_upstream` is omitted. Fake-IP requires a resolver. The HTTP listener
-remains enabled unless `no_http` is true. The host needs Administrator
-privileges and a matching `wintun.dll` beside its executable on Windows,
-or access to `/dev/net/tun` and CAP_NET_ADMIN on Linux. Call `ws2tcp_stop`
+remains enabled unless `no_http` is true. On Windows, set `tun.service` to true
+to use the installed GUI service with the default interface addresses as the
+authorized user. The default direct mode requires Administrator privileges and
+`wintun.dll` beside the executable. Linux requires access to `/dev/net/tun`
+and CAP_NET_ADMIN. Call `ws2tcp_stop`
 before changing the adapter settings or unloading the library.
 
 ## Startup check
