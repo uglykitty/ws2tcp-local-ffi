@@ -107,7 +107,8 @@ struct TunOptions {
     service: bool,
     address: Option<std::net::Ipv4Addr>,
     address6: Option<std::net::Ipv6Addr>,
-    dns_upstream: Option<std::net::SocketAddr>,
+    #[serde(default)]
+    dns_hijack: bool,
     #[serde(default)]
     fake_ip: bool,
     #[serde(default)]
@@ -123,7 +124,7 @@ impl From<TunOptions> for ws2tcp_local_core::TunConfig {
             use_service: options.service,
             address: options.address.unwrap_or(defaults.address),
             address6: options.address6.unwrap_or(defaults.address6),
-            upstream: options.dns_upstream,
+            dns_hijack: options.dns_hijack || options.fake_ip,
             fake_ip: options.fake_ip,
             enable_http: !options.no_http,
         }
@@ -497,13 +498,8 @@ fn parse_settings(json: &str) -> Result<Settings> {
 fn parse_config(json: &str) -> Result<(Settings, Option<TunOptions>)> {
     let settings: FfiSettings =
         serde_json::from_str(json).context("failed to parse config_json")?;
-    if let Some(tun) = &settings.tun {
-        if !cfg!(any(target_os = "linux", windows)) {
-            bail!("TUN is only supported on Linux and Windows");
-        }
-        if tun.fake_ip && tun.dns_upstream.is_none() {
-            bail!("tun.fake_ip requires tun.dns_upstream");
-        }
+    if settings.tun.is_some() && !cfg!(any(target_os = "linux", windows)) {
+        bail!("TUN is only supported on Linux and Windows");
     }
     let buffer_size = settings.buffer_size.unwrap_or(DEFAULT_BUFFER_SIZE);
     if buffer_size == 0 {
@@ -723,14 +719,17 @@ mod tests {
                 .1
                 .is_none()
         );
-        assert!(parse_config(r#"{"gateway":"ws://localhost","tun":{"fake_ip":true}}"#).is_err());
+        assert!(parse_config(r#"{"gateway":"ws://localhost","tun":{"fake_ip":true}}"#).is_ok());
         assert!(
-            parse_config(r#"{"gateway":"ws://localhost","tun":{"dns_upstream":"bad"}}"#).is_err()
+            parse_config(r#"{"gateway":"ws://localhost","tun":{"dns_upstream":"127.0.0.1:53"}}"#)
+                .is_err()
         );
-        let (_, options) = parse_config(r#"{"gateway":"ws://localhost","tun":{"fake_ip":true,"dns_upstream":"127.0.0.1:5300","no_http":true}}"#).unwrap();
+        let (_, options) =
+            parse_config(r#"{"gateway":"ws://localhost","tun":{"fake_ip":true,"no_http":true}}"#)
+                .unwrap();
         let config: ws2tcp_local_core::TunConfig = options.unwrap().into();
         assert!(config.fake_ip && !config.enable_http);
-        assert_eq!(config.upstream.unwrap().port(), 5300);
+        assert!(config.dns_hijack);
     }
 
     #[test]

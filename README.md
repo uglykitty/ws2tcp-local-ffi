@@ -34,15 +34,15 @@ An empty object enables dual-stack capture with the default addresses.
   "tun": {
     "address": "198.18.0.1",
     "address6": "fd53:7773:3274::1",
-    "dns_upstream": "192.0.2.53:53",
+    "dns_hijack": true,
     "fake_ip": true,
     "no_http": false
   }
 }
 ```
 
-Replace the example gateway and DNS resolver. DNS interception is off when
-`dns_upstream` is omitted. Fake-IP requires a resolver. The HTTP listener
+Replace the example gateway. Set `dns_hijack` to intercept port 53 using system
+DNS detected at startup. Fake-IP enables this automatically. The HTTP listener
 remains enabled unless `no_http` is true. On Windows, set `tun.service` to true
 to use the installed GUI service with the default interface addresses as the
 authorized user. The default direct mode requires Administrator privileges and
