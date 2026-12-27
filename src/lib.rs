@@ -107,10 +107,11 @@ struct TunOptions {
     service: bool,
     address: Option<std::net::Ipv4Addr>,
     address6: Option<std::net::Ipv6Addr>,
-    #[serde(default)]
-    dns_hijack: bool,
-    #[serde(default)]
-    fake_ip: bool,
+    // Accept legacy settings without overriding the TUN defaults.
+    #[serde(default, rename = "dns_hijack")]
+    _dns_hijack: bool,
+    #[serde(default, rename = "fake_ip")]
+    _fake_ip: bool,
     #[serde(default)]
     no_http: bool,
 }
@@ -124,9 +125,8 @@ impl From<TunOptions> for ws2tcp_local_core::TunConfig {
             use_service: options.service,
             address: options.address.unwrap_or(defaults.address),
             address6: options.address6.unwrap_or(defaults.address6),
-            dns_hijack: options.dns_hijack || options.fake_ip,
-            fake_ip: options.fake_ip,
             enable_http: !options.no_http,
+            ..defaults
         }
     }
 }
@@ -719,14 +719,18 @@ mod tests {
                 .1
                 .is_none()
         );
-        assert!(parse_config(r#"{"gateway":"ws://localhost","tun":{"fake_ip":true}}"#).is_ok());
+        for tun in [r#"{}"#, r#"{"fake_ip":false,"dns_hijack":false}"#] {
+            let json = format!(r#"{{"gateway":"ws://localhost","tun":{tun}}}"#);
+            let (_, options) = parse_config(&json).unwrap();
+            let config: ws2tcp_local_core::TunConfig = options.unwrap().into();
+            assert!(config.fake_ip && config.dns_hijack && config.enable_http);
+        }
         assert!(
             parse_config(r#"{"gateway":"ws://localhost","tun":{"dns_upstream":"127.0.0.1:53"}}"#)
                 .is_err()
         );
         let (_, options) =
-            parse_config(r#"{"gateway":"ws://localhost","tun":{"fake_ip":true,"no_http":true}}"#)
-                .unwrap();
+            parse_config(r#"{"gateway":"ws://localhost","tun":{"no_http":true}}"#).unwrap();
         let config: ws2tcp_local_core::TunConfig = options.unwrap().into();
         assert!(config.fake_ip && !config.enable_http);
         assert!(config.dns_hijack);
