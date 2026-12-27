@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.0 - 2026-12-27
+
+- Use core 0.12.0 for dual-stack TUN, rule-aware DNS and Linux and Windows Fake-IP routes in auto mode.
+
 ## 0.8.1 - 2026-12-26
 
 ### Fixed
