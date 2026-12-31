@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.10.0 - 2026-12-31
+
+### Added
+
+- **`fake_ip_family` in the `config_json`** selects which address families are synthesized
+  for proxied names: `"dual"` (the default when absent), `"ipv4"` or `"ipv6"`. The legacy
+  key `dns_family` is accepted as an alias. Direct DNS queries always pass through
+  unchanged. Requires `ws2tcp-local-core` 0.13.0.
+
+### Changed
+
+- Updated `ws2tcp-local-core` to 0.13.0: a closed TUN TCP/UDP receive stream now fails
+  the TUN service instead of silently stalling it, and UDP reception stays alive after
+  malformed packets (`ws2tcp-netstack` 0.3.0).
+
 ## 0.9.0 - 2026-12-27
 
 - Use core 0.12.0 for dual-stack TUN, rule-aware DNS and Linux and Windows Fake-IP routes in auto mode.

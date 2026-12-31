@@ -14,8 +14,8 @@ use tracing_subscriber::{
 };
 use ws2tcp_local_core::{
     AuthMode, DEFAULT_BUFFER_SIZE, DEFAULT_GFWLIST_URLS, DEFAULT_LISTEN,
-    DEFAULT_RULE_REFRESH_INTERVAL_SECS, GatewayCheckError, Http3Mode, ProxyMode, Settings,
-    UpstreamProxy, http3_unusable_for, resolve_gfwlist_urls, run_proxy_with_updates,
+    DEFAULT_RULE_REFRESH_INTERVAL_SECS, FakeIpFamily, GatewayCheckError, Http3Mode, ProxyMode,
+    Settings, UpstreamProxy, http3_unusable_for, resolve_gfwlist_urls, run_proxy_with_updates,
 };
 
 #[repr(C)]
@@ -146,6 +146,11 @@ struct FfiSettings {
     /// The list replaces the built-in one (`ws2tcp_default_gfwlist_urls`): the built-in URLs are
     /// not tried after it. Missing, empty or only blank entries: the built-in list.
     gfwlist_urls: Option<Vec<String>>,
+    /// Address families synthesized for proxied names: `"dual"` (the default), `"ipv4"` or
+    /// `"ipv6"`. The legacy key `"dns_family"` is accepted as an alias. Direct DNS queries
+    /// always pass through unchanged. Missing: `"dual"`.
+    #[serde(alias = "dns_family")]
+    fake_ip_family: Option<FakeIpFamily>,
     proxy_mode: Option<ProxyMode>,
     insecure: Option<bool>,
     /// How gateway tunnels use HTTP/3 (WebSocket over QUIC, RFC 9220): `"off"` (default), `"on"`
@@ -526,6 +531,7 @@ fn parse_config(json: &str) -> Result<(Settings, Option<TunOptions>)> {
         custom_domain_rules: settings.custom_domain_rules,
         rule_refresh_interval: Duration::from_secs(rule_refresh_interval_secs),
         gfwlist_urls: resolve_gfwlist_urls(settings.gfwlist_urls)?,
+        fake_ip_family: settings.fake_ip_family.unwrap_or_default(),
         proxy_mode: settings.proxy_mode.unwrap_or(ProxyMode::Global),
         insecure: settings.insecure.unwrap_or(false),
         http3: settings.http3.unwrap_or_default(),
@@ -744,6 +750,7 @@ mod tests {
         assert_eq!(settings.gateway, "ws://127.0.0.1:8000");
         assert_eq!(settings.buffer_size, DEFAULT_BUFFER_SIZE);
         assert_eq!(settings.proxy_mode, ProxyMode::Global);
+        assert_eq!(settings.fake_ip_family, FakeIpFamily::Dual);
         assert!(!settings.insecure);
         assert_eq!(settings.auth_mode, AuthMode::Token);
     }
@@ -757,6 +764,26 @@ mod tests {
         let settings = parse(r#"{"gateway":"ws://127.0.0.1:8000","auth_mode":"basic"}"#).unwrap();
         assert_eq!(settings.auth_mode, AuthMode::Basic);
         assert!(parse(r#"{"gateway":"ws://127.0.0.1:8000","auth_mode":"both"}"#).is_err());
+    }
+
+    #[test]
+    fn parses_fake_ip_family() {
+        let parse = |json: &str| parse_settings(json).map(|settings| settings.fake_ip_family);
+
+        assert_eq!(
+            parse(r#"{"gateway":"ws://127.0.0.1:8000"}"#).unwrap(),
+            FakeIpFamily::Dual
+        );
+        for (key, value, family) in [
+            ("fake_ip_family", "dual", FakeIpFamily::Dual),
+            ("fake_ip_family", "ipv4", FakeIpFamily::Ipv4),
+            ("fake_ip_family", "ipv6", FakeIpFamily::Ipv6),
+            ("dns_family", "ipv6", FakeIpFamily::Ipv6),
+        ] {
+            let json = format!(r#"{{"gateway":"ws://127.0.0.1:8000","{key}":"{value}"}}"#);
+            assert_eq!(parse(&json).unwrap(), family, "{json}");
+        }
+        assert!(parse(r#"{"gateway":"ws://127.0.0.1:8000","fake_ip_family":"both"}"#).is_err());
     }
 
     #[test]
