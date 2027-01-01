@@ -39,6 +39,9 @@ int ws2tcp_set_log_callback(Ws2TcpLogCallback callback, void *user_data,
                             const char *log_level);
 
 int ws2tcp_start(Ws2TcpHandle *handle, const char *config_json);
+/* list, stats, export or clear. NULL on error. Copy the UTF-8 result before
+   the next report, status check, stop or free. Do not free the result. */
+const char *ws2tcp_learning_report(Ws2TcpHandle *handle, const char *action);
 int ws2tcp_set_proxy_mode(Ws2TcpHandle *handle, const char *proxy_mode);
 /* Change how tunnels use HTTP/3 while the proxy runs: "off", "on" (HTTP/3
    first, TCP as the fallback) or "only". It applies to tunnels opened

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.0 - 2027-01-02
+
+- Upgrade to core 0.15.1 with all-domain TUN Fake-IP and flow-time routing.
+- Accept direct mode, connection deadlines and opt-in domain learning in JSON.
+- Add `ws2tcp_learning_report` for local statistics, review, export and clearing.
+- Include request IDs and target addresses in callback logs.
+
 ## 0.10.0 - 2026-12-31
 
 ### Added

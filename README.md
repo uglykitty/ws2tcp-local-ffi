@@ -49,9 +49,24 @@ authorized user. The default direct mode requires Administrator privileges and
 and CAP_NET_ADMIN. Call `ws2tcp_stop`
 before changing the adapter settings or unloading the library.
 
+## Routing and domain learning
+
+Use `proxy_mode` or `ws2tcp_set_proxy_mode` to select `auto`, `global` or `direct`.
+Direct startup skips gateway checks. Set `connect_timeout_secs` to a positive
+integer (default 10). TUN creates Fake-IP leases before selecting routes for
+new connections. `fake_ip_family` accepts `dual`, `ipv4` or `ipv6`.
+
+Pass a `learning` object with `enabled: true` and a writable `file` path to
+collect auto-mode TCP observations. Fallback is enabled by default when
+learning is enabled. Unresolved hostnames may reach the gateway. Set
+`fallback: false` to record direct results only. During a session, call
+`ws2tcp_learning_report(handle, action)` with `list` (TSV), `stats`, `export`
+(one candidate per line) or `clear`. Copy the result before another call.
+A null pointer indicates an error. See `ws2tcp_last_error`.
+
 ## Startup check
 
-`ws2tcp_start` returns as soon as the proxy task is spawned. The task first checks
+`ws2tcp_start` returns as soon as the proxy task is spawned. In auto and global modes with credentials, the task first checks
 the gateway, so a wrong password (or an unusable gateway) shows up a moment later
 as the proxy stopping. Poll `ws2tcp_status`; once it reports
 `WS2TCP_STATUS_STOPPED`, `ws2tcp_last_error` has the message and

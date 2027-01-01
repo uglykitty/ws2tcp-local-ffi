@@ -89,6 +89,8 @@ static LOG_CALLBACK: Mutex<LogCallbackState> = Mutex::new(LogCallbackState {
 static LOGGING_INIT: Once = Once::new();
 
 struct State {
+    learning: Option<ws2tcp_local_core::Learning>,
+    report: CString,
     task: Option<tokio::task::JoinHandle<Result<(), TaskError>>>,
     shutdown: Option<oneshot::Sender<()>>,
     mode_updates: Option<tokio::sync::mpsc::UnboundedSender<ProxyMode>>,
@@ -133,6 +135,8 @@ impl From<TunOptions> for ws2tcp_local_core::TunConfig {
 
 #[derive(Debug, Deserialize)]
 struct FfiSettings {
+    learning: Option<ws2tcp_local_core::LearningOptions>,
+    connect_timeout_secs: Option<u64>,
     tun: Option<TunOptions>,
     listen: Option<std::net::SocketAddr>,
     socks_listen: Option<std::net::SocketAddr>,
@@ -182,6 +186,8 @@ pub extern "C" fn ws2tcp_handle_new() -> *mut Ws2TcpHandle {
         Ok(runtime) => Box::into_raw(Box::new(Ws2TcpHandle {
             runtime,
             state: Mutex::new(State {
+                learning: None,
+                report: empty_c_string(),
                 task: None,
                 shutdown: None,
                 mode_updates: None,
@@ -195,6 +201,8 @@ pub extern "C" fn ws2tcp_handle_new() -> *mut Ws2TcpHandle {
     }
 }
 
+/// # Safety
+/// Pass null or a live handle from ws2tcp_handle_new exactly once. No calls may be in flight.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ws2tcp_handle_free(handle: *mut Ws2TcpHandle) {
     if handle.is_null() {
@@ -205,6 +213,9 @@ pub unsafe extern "C" fn ws2tcp_handle_free(handle: *mut Ws2TcpHandle) {
     let _ = stop_handle(&mut handle);
 }
 
+/// # Safety
+/// Keep the callback and user data valid across worker threads until replaced.
+/// The optional log level must be a readable NUL-terminated string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ws2tcp_set_log_callback(
     callback: Option<LogCallback>,
@@ -226,6 +237,9 @@ pub unsafe extern "C" fn ws2tcp_set_log_callback(
     result
 }
 
+/// # Safety
+/// Pass null or a live handle with exclusive access for the duration of this call.
+/// The string argument must be readable and NUL-terminated.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ws2tcp_start(
     handle: *mut Ws2TcpHandle,
@@ -252,6 +266,8 @@ pub unsafe extern "C" fn ws2tcp_start(
     }
 }
 
+/// # Safety
+/// Pass null or a live handle with exclusive access for the duration of this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ws2tcp_stop(handle: *mut Ws2TcpHandle) -> i32 {
     let handle = match unsafe { handle.as_mut() } {
@@ -268,6 +284,42 @@ pub unsafe extern "C" fn ws2tcp_stop(handle: *mut Ws2TcpHandle) -> i32 {
     }
 }
 
+/// Return a UTF-8 report owned by the handle, or null and set the last error.
+///
+/// # Safety
+/// Use a live handle and a NUL-terminated action. Serialize calls on this handle
+/// and copy the result before requesting another report or stopping the proxy.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ws2tcp_learning_report(
+    handle: *mut Ws2TcpHandle,
+    action: *const c_char,
+) -> *const c_char {
+    let Some(handle) = (unsafe { handle.as_ref() }) else {
+        return std::ptr::null();
+    };
+    let result = required_c_str(action).and_then(|action| {
+        let learning = lock_state(handle)
+            .learning
+            .clone()
+            .context("learning is disabled or the proxy is stopped")?;
+        learning.report(&action)
+    });
+    match result {
+        Ok(text) => {
+            let mut state = lock_state(handle);
+            state.report = c_string_lossy(text);
+            state.report.as_ptr()
+        }
+        Err(error) => {
+            set_last_error(handle, error);
+            std::ptr::null()
+        }
+    }
+}
+
+/// # Safety
+/// Pass null or a live handle with exclusive access for the duration of this call.
+/// The string argument must be readable and NUL-terminated.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ws2tcp_set_proxy_mode(
     handle: *mut Ws2TcpHandle,
@@ -301,6 +353,9 @@ pub unsafe extern "C" fn ws2tcp_set_proxy_mode(
 /// Change how tunnels use HTTP/3 while the proxy runs: "off", "on" (HTTP/3 first, TCP as the
 /// fallback) or "only". It applies to tunnels opened afterwards, and "on" and "only" are refused
 /// when the gateway is not a wss:// URL or an upstream proxy is set.
+/// # Safety
+/// Pass null or a live handle with exclusive access for the duration of this call.
+/// The string argument must be readable and NUL-terminated.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ws2tcp_set_http3_mode(
     handle: *mut Ws2TcpHandle,
@@ -336,6 +391,8 @@ pub unsafe extern "C" fn ws2tcp_set_http3_mode(
     }
 }
 
+/// # Safety
+/// Pass null or a live handle with exclusive access for the duration of this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ws2tcp_status(handle: *mut Ws2TcpHandle) -> Ws2TcpStatus {
     let handle = match unsafe { handle.as_mut() } {
@@ -352,6 +409,9 @@ pub unsafe extern "C" fn ws2tcp_status(handle: *mut Ws2TcpHandle) -> Ws2TcpStatu
     }
 }
 
+/// # Safety
+/// Pass null or a live handle with exclusive access for the duration of this call.
+/// Copy the borrowed error before making another call on the handle.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ws2tcp_last_error(handle: *mut Ws2TcpHandle) -> *const c_char {
     let handle = match unsafe { handle.as_mut() } {
@@ -373,6 +433,8 @@ pub extern "C" fn ws2tcp_default_gfwlist_urls() -> *const c_char {
 
 /// The kind of the error `ws2tcp_last_error` describes. The proxy starts asynchronously, so a
 /// failed startup check of the gateway shows up here once `ws2tcp_status` reports it stopped.
+/// # Safety
+/// Pass null or a live handle with exclusive access for the duration of this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ws2tcp_last_error_kind(handle: *mut Ws2TcpHandle) -> Ws2TcpErrorKind {
     match unsafe { handle.as_mut() } {
@@ -401,6 +463,7 @@ fn start_handle(handle: &mut Ws2TcpHandle, config_json: *const c_char) -> Result
         bail!("proxy is already running");
     }
 
+    state.learning = settings.learning.clone();
     let http3_blocked = http3_unusable_for(&settings.gateway, settings.upstream_proxy.is_some());
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
     let (mode_updates_tx, mode_updates_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -449,6 +512,8 @@ fn stop_handle(handle: &mut Ws2TcpHandle) -> Result<()> {
             emit_log("stopping proxy");
             let _ = shutdown.send(());
         }
+        state.learning = None;
+        state.report = empty_c_string();
         state.mode_updates = None;
         state.http3_updates = None;
         state.task.take()
@@ -473,6 +538,8 @@ fn reap_finished_task(handle: &Ws2TcpHandle, state: &mut State) {
 
     if let Some(task) = state.task.take() {
         state.shutdown = None;
+        state.learning = None;
+        state.report = empty_c_string();
         state.mode_updates = None;
         state.http3_updates = None;
         match handle.runtime.block_on(task) {
@@ -517,7 +584,13 @@ fn parse_config(json: &str) -> Result<(Settings, Option<TunOptions>)> {
         bail!("rule_refresh_interval_secs must be greater than 0");
     }
 
+    let seconds = settings.connect_timeout_secs.unwrap_or(10);
+    if seconds == 0 {
+        bail!("connect_timeout_secs must be positive");
+    }
     let mut result = Settings {
+        learning: settings.learning.unwrap_or_default().open(None)?,
+        connect_timeout: Duration::from_secs(seconds),
         listen: settings.listen.unwrap_or(
             DEFAULT_LISTEN
                 .parse()
@@ -554,7 +627,7 @@ fn parse_config(json: &str) -> Result<(Settings, Option<TunOptions>)> {
 
 fn parse_proxy_mode(value: &str) -> Result<ProxyMode> {
     serde_json::from_value(serde_json::Value::String(value.to_owned()))
-        .context("proxy_mode must be global or auto")
+        .context("proxy_mode must be global, auto or direct")
 }
 
 fn parse_http3_mode(value: &str) -> Result<Http3Mode> {
@@ -629,8 +702,43 @@ impl<S> Layer<S> for CallbackLogLayer
 where
     S: Subscriber + for<'lookup> LookupSpan<'lookup>,
 {
-    fn on_event(&self, event: &Event<'_>, _ctx: LayerContext<'_, S>) {
+    fn on_new_span(
+        &self,
+        attrs: &tracing::span::Attributes<'_>,
+        id: &tracing::Id,
+        ctx: LayerContext<'_, S>,
+    ) {
+        if attrs.metadata().name() == "request"
+            && let Some(span) = ctx.span(id)
+        {
+            let mut visitor = LogVisitor::default();
+            attrs.record(&mut visitor);
+            span.extensions_mut().insert(visitor);
+        }
+    }
+
+    fn on_record(
+        &self,
+        id: &tracing::Id,
+        values: &tracing::span::Record<'_>,
+        ctx: LayerContext<'_, S>,
+    ) {
+        if let Some(span) = ctx.span(id)
+            && let Some(fields) = span.extensions_mut().get_mut::<LogVisitor>()
+        {
+            values.record(fields);
+        }
+    }
+
+    fn on_event(&self, event: &Event<'_>, ctx: LayerContext<'_, S>) {
         let mut visitor = LogVisitor::default();
+        if let Some(scope) = ctx.event_scope(event) {
+            for span in scope.from_root() {
+                if let Some(fields) = span.extensions().get::<LogVisitor>() {
+                    visitor.fields.extend_from_slice(&fields.fields);
+                }
+            }
+        }
         event.record(&mut visitor);
         let metadata = event.metadata();
         let message = if visitor.fields.is_empty() {
@@ -764,6 +872,42 @@ mod tests {
         let settings = parse(r#"{"gateway":"ws://127.0.0.1:8000","auth_mode":"basic"}"#).unwrap();
         assert_eq!(settings.auth_mode, AuthMode::Basic);
         assert!(parse(r#"{"gateway":"ws://127.0.0.1:8000","auth_mode":"both"}"#).is_err());
+    }
+
+    #[test]
+    fn direct_timeout_and_learning_reports() {
+        assert_eq!(parse_proxy_mode("direct").unwrap(), ProxyMode::Direct);
+        assert!(
+            parse_settings(r#"{"gateway":"ws://localhost","connect_timeout_secs":0}"#).is_err()
+        );
+        let path = std::env::temp_dir().join(format!("ffi-learning-{}.json", std::process::id()));
+        let json = serde_json::json!({"gateway":"ws://127.0.0.1:1","listen":"127.0.0.1:0","proxy_mode":"direct","connect_timeout_secs":6,
+        "learning":{"enabled":true,"file":path}});
+        let config = CString::new(json.to_string()).unwrap();
+        assert_eq!(
+            parse_settings(config.to_str().unwrap())
+                .unwrap()
+                .connect_timeout,
+            Duration::from_secs(6)
+        );
+        unsafe {
+            let h = ws2tcp_handle_new();
+            assert!(!h.is_null());
+            assert!(ws2tcp_learning_report(h, c"stats".as_ptr()).is_null());
+            assert_eq!(ws2tcp_start(h, config.as_ptr()), WS2TCP_OK);
+            let report = ws2tcp_learning_report(h, c"stats".as_ptr());
+            assert!(!report.is_null());
+            assert!(
+                CStr::from_ptr(report)
+                    .to_str()
+                    .unwrap()
+                    .contains("candidates=0")
+            );
+            assert!(!ws2tcp_learning_report(h, c"clear".as_ptr()).is_null());
+            assert_eq!(ws2tcp_stop(h), WS2TCP_OK);
+            ws2tcp_handle_free(h);
+        }
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
